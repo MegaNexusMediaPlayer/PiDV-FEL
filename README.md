@@ -28,6 +28,16 @@ PiDV-FEL is based on Bryan Hoban's [libreelec-rpi-dv](https://github.com/dangero
 and adds the fixes we found while making [MegaNexus](https://github.com/MegaNexusMediaPlayer) smooth on the Pi.
 They work with every add-on and every skin.
 
+## What's new in 1.0.1
+
+- **Dolby Vision for add-ons.** Kodi now tells add-ons the playing film's Dolby Vision and HDR data and lets them
+  change PiDV-FEL's Dolby Vision settings live. [MegaNexus](https://github.com/MegaNexusMediaPlayer/MegaNexus) uses it
+  for **Studio** on the phone: live scene brightness, the colourist's trims, the reshaping curves, the mastering display,
+  the GPU's time per picture — and the Dolby Vision settings changed from the phone while the film plays.
+- **Ten playback fixes from the CB1 build** (backports of Kodi fixes): subtitles kept on screen when the picture is
+  refreshed, audio and video kept running over embedded subtitles, passthrough audio that starts late or drops a
+  packet, faster ISO scans, streams renumbered correctly, the screensaver dismissed after resume.
+
 ## Download and install
 
 | | |
@@ -64,6 +74,8 @@ Pictures shown out of 48 (4K, 24 frames a second), measured on a Raspberry Pi 5 
 - **3D**: Blu-ray 3D (MVC), side-by-side and top-and-bottom
 - **Overclocking** from the settings, with a stability test that keeps only settings that pass
 - **Player information** panel: the stream, its Dolby Vision data, what the GPU does with it and the signal sent
+- **Dolby Vision for add-ons**: the film's Dolby Vision and HDR data, and the Dolby Vision settings changed live
+  (JSON-RPC `Player.GetDolbyVision` / `Player.SetDolbyVision`, `Player.Process(video.sidedata)`)
 - **Automatic updates** from this repository
 
 **❌ Doesn't work (yet)**
@@ -105,6 +117,8 @@ Pictures shown out of 48 (4K, 24 frames a second), measured on a Raspberry Pi 5 
 | The menu over the picture redrawn more often than needed | Drawn when it changes, smoothly while the remote is used | `kodi/0062`, `0063`, `0064` |
 | Menu edges over 4K Dolby Vision looked rough | Smooth edges | `engine 0002` |
 | A seek in Profile 7 FEL could freeze playback | Fixed | `kodi/0057`, `0058` |
+| Add-ons could not read the film's **Dolby Vision data** or change its settings | They can, live | `kodi/0067`, `0078` |
+| Subtitles lost on refresh, late or dropped **passthrough audio**, slow ISO scans, screensaver after resume | Fixed (from CB1) | `kodi/0068`–`0077` |
 | The image didn't build any more (gettext, libunwind, strace, nano) | Builds | `packages/` |
 
 Every patch explains the problem, the cause and the measurement:
@@ -119,7 +133,7 @@ Every patch explains the problem, the cause and the measurement:
 | **Dom Cobley's** Raspberry Pi work | H.264 MVC decoding and stereoscopic 3D in Kodi and FFmpeg |
 | **yblod's** Vulkan Dolby Vision engine | The reference the Pi engine matches bit for bit, and its subtitle and menu blending |
 | The **x86 Dolby Vision build** | Its CM v4.0 settings (adding newer metadata, removing L2 trims) |
-| The **CB1** build | Its colour filter set, one of the two filter choices |
+| The **CB1** build (CroqueMr) | Its colour filter set, one of the two filter choices, and ten playback fixes (backports of Kodi fixes) |
 | **LibreELEC**, **Kodi**, **Mesa** (v3dv), **Raspberry Pi** Linux | The system, the player, the Vulkan driver and the kernel |
 
 ## Build it yourself
@@ -139,6 +153,7 @@ detail.
 | **[harrybirdnz](https://github.com/harrybirdnz)** | Profile 7 FEL seek freeze, start-up and leak fixes |
 | **Dom Cobley** | H.264 MVC and 3D for the Raspberry Pi |
 | **yblod** | The reference Vulkan Dolby Vision engine |
+| **CroqueMr** (LibreELEC x CB1) | The colour filter set and the playback fixes PiDV-FEL took from CB1 |
 | **[MegaNexusMediaPlayer](https://github.com/MegaNexusMediaPlayer)** | PiDV-FEL: the smoothness, subtitle, wide-film, streaming and build fixes, testing on a Pi 5 |
 | **LibreELEC**, **Team Kodi**, **Mesa**, **Raspberry Pi** | The system, the player, the driver and the kernel everything runs on |
 

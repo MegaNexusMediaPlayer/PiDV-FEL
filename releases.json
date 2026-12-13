@@ -19,6 +19,22 @@
               "subpath": "v1.0.0",
               "timestamp": "2026-12-13 11:58:17"
             }
+          },
+          "1": {
+            "file": {
+              "name": "LibreELEC-RPi5.aarch64-13.0-pidv-fel-1.0.1.tar",
+              "sha256": "d41791dea4901690a2fb5954ede2c0d19b9731c017eb5d531d1e1ab19913d0ac",
+              "size": "191764480",
+              "subpath": "v1.0.1",
+              "timestamp": "2026-12-13 17:00:00"
+            },
+            "image": {
+              "name": "LibreELEC-RPi5.aarch64-13.0-pidv-fel-1.0.1.img.gz",
+              "sha256": "1e9ede02cd528907eadcdf06ba91ceeafe298b76e09e4933cc4b45742f4ccee4",
+              "size": "188977566",
+              "subpath": "v1.0.1",
+              "timestamp": "2026-12-13 17:00:00"
+            }
           }
         }
       }

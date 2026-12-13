@@ -1,0 +1,305 @@
+From: MegaNexus fix
+Subject: [PATCH] JSON-RPC: Player.GetDolbyVision and Player.SetDolbyVision
+
+A live Dolby Vision page (a phone's or a browser's, like CB1 Studio)
+needs what the video settings dialog has: the playing video's Dolby
+Vision settings, changed at once, and "Set as default".
+
+Player.GetDolbyVision returns them (enabled, el, upscale, mmr, filters,
+infoframe, cm4, cm4trigger, cm4headroom, removel2, peak - the
+CVideoSettings values) and the player information panel's fields (the
+stream, the engine's work and GPU time, the signal sent). The panel's
+information is only gathered while it is shown: a call keeps it
+gathered for four seconds (CDataCacheCore::RequestVideoPlayerInfo).
+
+Player.SetDolbyVision changes any of them on the playing video, as the
+dialog does (CApplicationPlayer::SetVideoSettings); save: true also
+stores them as every video's defaults (CMediaSettings::
+SetDolbyVisionSettings).
+---
+--- a/xbmc/cores/DataCacheCore.h
++++ b/xbmc/cores/DataCacheCore.h
+@@ -62,6 +62,8 @@
+    * renders, and how, with SetVideoPlayerInfo
+    */
+   void SetPlayerInfoShown(bool shown);
++  //! keep the player information coming for a few seconds without its panel shown
++  void RequestVideoPlayerInfo();
+   bool IsPlayerInfoShown() const;
+   /*!
+    * @brief The renderer's description of the picture shown, its rendering and its output, as
+@@ -265,6 +267,8 @@
+     std::map<std::string, std::string, std::less<>> playerInfo;
+   } m_playerVideoInfo;
+   std::atomic_bool m_playerInfoShown = false;
++  //! steady clock ms until which a client (JSON-RPC Player.GetDolbyVision) wants the information too
++  std::atomic<long long> m_playerInfoRequestedUntil = 0;
+ 
+   CCriticalSection m_audioPlayerSection;
+   struct SPlayerAudioInfo
+--- a/xbmc/cores/DataCacheCore.cpp
++++ b/xbmc/cores/DataCacheCore.cpp
+@@ -238,7 +238,19 @@
+ 
+ bool CDataCacheCore::IsPlayerInfoShown() const
+ {
+-  return m_playerInfoShown;
++  if (m_playerInfoShown)
++    return true;
++  const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
++                            std::chrono::steady_clock::now().time_since_epoch())
++                            .count();
++  return now < m_playerInfoRequestedUntil;
++}
++
++void CDataCacheCore::RequestVideoPlayerInfo()
++{
++  using namespace std::chrono;
++  m_playerInfoRequestedUntil =
++      duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count() + 4000;
+ }
+ 
+ void CDataCacheCore::SetVideoPlayerInfo(std::map<std::string, std::string, std::less<>> info)
+--- a/xbmc/interfaces/json-rpc/PlayerOperations.h
++++ b/xbmc/interfaces/json-rpc/PlayerOperations.h
+@@ -73,6 +73,8 @@
+     static JSONRPC_STATUS Zoom(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result);
+     static JSONRPC_STATUS SetViewMode(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result);
+     static JSONRPC_STATUS GetViewMode(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result);
++    static JSONRPC_STATUS GetDolbyVision(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result);
++    static JSONRPC_STATUS SetDolbyVision(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result);
+     static JSONRPC_STATUS Rotate(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result);
+ 
+     static JSONRPC_STATUS Open(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result);
+--- a/xbmc/interfaces/json-rpc/PlayerOperations.cpp
++++ b/xbmc/interfaces/json-rpc/PlayerOperations.cpp
+@@ -47,6 +47,7 @@
+ #include "pvr/recordings/PVRRecordings.h"
+ #include "settings/AdvancedSettings.h"
+ #include "settings/DisplaySettings.h"
++#include "cores/DataCacheCore.h"
+ #include "settings/MediaSettings.h"
+ #include "settings/Settings.h"
+ #include "settings/SettingsComponent.h"
+@@ -847,6 +848,83 @@
+   return OK;
+ }
+ 
++// The playing video's Dolby Vision settings, as the video settings dialog has them, and what the
++// player information panel shows (the stream, the engine's work, the signal) - for a live tool
++// such as a phone's Dolby Vision page. "info" fills within half a second of the first call.
++JSONRPC_STATUS CPlayerOperations::GetDolbyVision(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result)
++{
++  const auto& components = CServiceBroker::GetAppComponents();
++  const auto appPlayer = components.GetComponent<CApplicationPlayer>();
++  if (!appPlayer->HasVideo())
++    return FailedToExecute;
++
++  const CVideoSettings vs = appPlayer->GetVideoSettings();
++  CVariant settings(CVariant::VariantTypeObject);
++  settings["enabled"] = vs.m_DolbyVision;
++  settings["el"] = static_cast<int>(vs.m_DolbyVisionEL);
++  settings["upscale"] = static_cast<int>(vs.m_DolbyVisionUpscale);
++  settings["mmr"] = static_cast<int>(vs.m_DolbyVisionMMR);
++  settings["filters"] = static_cast<int>(vs.m_DolbyVisionFilters);
++  settings["infoframe"] = static_cast<int>(vs.m_DolbyVisionInfoframe);
++  settings["cm4"] = static_cast<int>(vs.m_DolbyVisionCM4);
++  settings["cm4trigger"] = vs.m_DolbyVisionCM4Trigger;
++  settings["cm4headroom"] = vs.m_DolbyVisionCM4Headroom;
++  settings["removel2"] = vs.m_DolbyVisionRemoveL2;
++  settings["peak"] = vs.m_DolbyVisionPeak;
++  result["settings"] = settings;
++
++  CDataCacheCore& dataCache = CServiceBroker::GetDataCacheCore();
++  dataCache.RequestVideoPlayerInfo();
++  CVariant info(CVariant::VariantTypeObject);
++  for (const auto& [key, value] : dataCache.GetVideoPlayerInfo())
++    info[key] = value;
++  result["info"] = info;
++  return OK;
++}
++
++// Changes the playing video's Dolby Vision settings at once, as the video settings dialog does;
++// "save": also as the defaults every video starts with (the dialog's "Set as default")
++JSONRPC_STATUS CPlayerOperations::SetDolbyVision(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result)
++{
++  auto& components = CServiceBroker::GetAppComponents();
++  const auto appPlayer = components.GetComponent<CApplicationPlayer>();
++  if (!appPlayer->HasVideo())
++    return FailedToExecute;
++
++  const CVariant& in = parameterObject["settings"];
++  CVideoSettings vs = appPlayer->GetVideoSettings();
++  if (in.isMember("enabled"))
++    vs.m_DolbyVision = in["enabled"].asBoolean();
++  if (in.isMember("el"))
++    vs.m_DolbyVisionEL = static_cast<EDOLBYVISIONEL>(in["el"].asInteger());
++  if (in.isMember("upscale"))
++    vs.m_DolbyVisionUpscale = static_cast<EDOLBYVISIONUPSCALE>(in["upscale"].asInteger());
++  if (in.isMember("mmr"))
++    vs.m_DolbyVisionMMR = static_cast<EDOLBYVISIONMMR>(in["mmr"].asInteger());
++  if (in.isMember("filters"))
++    vs.m_DolbyVisionFilters = static_cast<EDOLBYVISIONFILTERS>(in["filters"].asInteger());
++  if (in.isMember("infoframe"))
++    vs.m_DolbyVisionInfoframe = static_cast<EDOLBYVISIONINFOFRAME>(in["infoframe"].asInteger());
++  if (in.isMember("cm4"))
++    vs.m_DolbyVisionCM4 = static_cast<EDOLBYVISIONCM4>(in["cm4"].asInteger());
++  if (in.isMember("cm4trigger"))
++    vs.m_DolbyVisionCM4Trigger = static_cast<int>(in["cm4trigger"].asInteger());
++  if (in.isMember("cm4headroom"))
++    vs.m_DolbyVisionCM4Headroom = static_cast<int>(in["cm4headroom"].asInteger());
++  if (in.isMember("removel2"))
++    vs.m_DolbyVisionRemoveL2 = in["removel2"].asBoolean();
++  if (in.isMember("peak"))
++    vs.m_DolbyVisionPeak = static_cast<int>(in["peak"].asInteger());
++  appPlayer->SetVideoSettings(vs);
++
++  if (parameterObject["save"].asBoolean())
++  {
++    CMediaSettings::SetDolbyVisionSettings(vs);
++    CServiceBroker::GetSettingsComponent()->GetSettings()->Save();
++  }
++  return ACK;
++}
++
+ JSONRPC_STATUS CPlayerOperations::Rotate(const std::string &method, ITransportLayer *transport, IClient *client, const CVariant &parameterObject, CVariant &result)
+ {
+   switch (GetPlayer(parameterObject["playerid"]))
+--- a/xbmc/interfaces/json-rpc/JSONServiceDescription.cpp
++++ b/xbmc/interfaces/json-rpc/JSONServiceDescription.cpp
+@@ -70,6 +70,8 @@
+   { "Player.Zoom",                                  CPlayerOperations::Zoom },
+   { "Player.SetViewMode",                           CPlayerOperations::SetViewMode },
+   { "Player.GetViewMode",                           CPlayerOperations::GetViewMode },
++  { "Player.GetDolbyVision",                        CPlayerOperations::GetDolbyVision },
++  { "Player.SetDolbyVision",                        CPlayerOperations::SetDolbyVision },
+   { "Player.Rotate",                                CPlayerOperations::Rotate },
+ 
+   { "Player.Open",                                  CPlayerOperations::Open },
+--- a/xbmc/interfaces/json-rpc/schema/methods.json
++++ b/xbmc/interfaces/json-rpc/schema/methods.json
+@@ -892,6 +892,119 @@
+     ],
+     "returns": "string"
+   },
++  "Player.GetDolbyVision": {
++    "type": "method",
++    "description": "The playing video's Dolby Vision settings and the player information panel's fields (TV-led Dolby Vision tunnel)",
++    "transport": "Response",
++    "permission": "ReadData",
++    "params": [],
++    "returns": {
++      "type": "object",
++      "properties": {
++        "settings": {
++          "type": "object",
++          "properties": {
++            "enabled": {
++              "type": "boolean"
++            },
++            "el": {
++              "type": "integer"
++            },
++            "upscale": {
++              "type": "integer"
++            },
++            "mmr": {
++              "type": "integer"
++            },
++            "filters": {
++              "type": "integer"
++            },
++            "infoframe": {
++              "type": "integer"
++            },
++            "cm4": {
++              "type": "integer"
++            },
++            "cm4trigger": {
++              "type": "integer"
++            },
++            "cm4headroom": {
++              "type": "integer"
++            },
++            "removel2": {
++              "type": "boolean"
++            },
++            "peak": {
++              "type": "integer"
++            }
++          },
++          "required": true
++        },
++        "info": {
++          "type": "object",
++          "additionalProperties": {
++            "type": "string"
++          },
++          "required": true
++        }
++      }
++    }
++  },
++  "Player.SetDolbyVision": {
++    "type": "method",
++    "description": "Change the playing video's Dolby Vision settings at once; save: also as every video's defaults",
++    "transport": "Response",
++    "permission": "ControlPlayback",
++    "params": [
++      {
++        "name": "settings",
++        "type": "object",
++        "properties": {
++          "enabled": {
++            "type": "boolean"
++          },
++          "el": {
++            "type": "integer"
++          },
++          "upscale": {
++            "type": "integer"
++          },
++          "mmr": {
++            "type": "integer"
++          },
++          "filters": {
++            "type": "integer"
++          },
++          "infoframe": {
++            "type": "integer"
++          },
++          "cm4": {
++            "type": "integer"
++          },
++          "cm4trigger": {
++            "type": "integer"
++          },
++          "cm4headroom": {
++            "type": "integer"
++          },
++          "removel2": {
++            "type": "boolean"
++          },
++          "peak": {
++            "type": "integer"
++          }
++        },
++        "additionalProperties": false,
++        "required": true
++      },
++      {
++        "name": "save",
++        "type": "boolean",
++        "default": false
++      }
++    ],
++    "returns": "string"
++  },
+   "Player.GetViewMode": {
+     "type": "method",
+     "description": "Get view mode of video player",
+--- a/xbmc/interfaces/json-rpc/schema/version.txt
++++ b/xbmc/interfaces/json-rpc/schema/version.txt
+@@ -1 +1 @@
+-JSONRPC_VERSION 13.2000.0
++JSONRPC_VERSION 13.2001.0

@@ -1,0 +1,256 @@
+From: MegaNexus fix
+Subject: [PATCH] Player.Process(video.sidedata): the source's Dolby Vision and HDR payloads
+
+CoreELEC and the x86 LibreELEC Dolby Vision builds publish the shown
+picture's original source metadata in Player.Process(video.sidedata):
+a JSON object of base64 payloads - dovi.config (the 24-byte decoder
+configuration record), dovi.rpu (the escaped HEVC NAL 62 with its
+header), mdcv (the 24-byte mastering display SEI record) and cll (the
+4-byte content light level record), each left out when absent. Add-ons
+read Dolby Vision from it (FEL or MEL, the RPU's levels and trims);
+here it stayed empty, so they could not tell a FEL from a MEL.
+
+The renderer now copies them from the shown picture's FFmpeg side data
+(the RPU buffer as FFmpeg keeps it, without the two-byte NAL header,
+which is put back) into CDataCacheCore; the JSON is built only when the
+label is asked for.
+---
+--- a/xbmc/cores/DataCacheCore.h
++++ b/xbmc/cores/DataCacheCore.h
+@@ -72,6 +72,18 @@
+   void SetVideoPlayerInfo(std::map<std::string, std::string, std::less<>> info);
+   std::map<std::string, std::string, std::less<>> GetVideoPlayerInfo();
+ 
++  //! the shown picture's original source metadata, as other Kodi builds publish it in
++  //! Player.Process(video.sidedata): each part its raw bytes, base64 in a JSON object on demand
++  struct VideoSideData
++  {
++    std::vector<uint8_t> doviConfig; //!< the 24-byte decoder configuration record
++    std::vector<uint8_t> doviRpu; //!< the escaped HEVC NAL 62, with its header
++    std::vector<uint8_t> mdcv; //!< the 24-byte mastering display SEI record
++    std::vector<uint8_t> cll; //!< the 4-byte content light level record
++  };
++  void SetVideoSideData(VideoSideData data);
++  std::string GetVideoSideDataJson();
++
+   /*!
+    * @brief Set if the video is interlaced in cache.
+    * @param isInterlaced Set true when the video is interlaced
+@@ -267,6 +279,8 @@
+     std::map<std::string, std::string, std::less<>> playerInfo;
+   } m_playerVideoInfo;
+   std::atomic_bool m_playerInfoShown = false;
++  CCriticalSection m_sideDataSection;
++  VideoSideData m_videoSideData;
+   //! steady clock ms until which a client (JSON-RPC Player.GetDolbyVision) wants the information too
+   std::atomic<long long> m_playerInfoRequestedUntil = 0;
+ 
+--- a/xbmc/cores/DataCacheCore.cpp
++++ b/xbmc/cores/DataCacheCore.cpp
+@@ -7,6 +7,8 @@
+  */
+ 
+ #include "DataCacheCore.h"
++#include "utils/StringUtils.h"
++#include "utils/Base64.h"
+ 
+ #include "ServiceBroker.h"
+ #include "cores/EdlEdit.h"
+@@ -27,9 +29,43 @@
+   return CServiceBroker::GetDataCacheCore();
+ }
+ 
++void CDataCacheCore::SetVideoSideData(VideoSideData data)
++{
++  std::unique_lock lock(m_sideDataSection);
++  m_videoSideData = std::move(data);
++}
++
++std::string CDataCacheCore::GetVideoSideDataJson()
++{
++  VideoSideData data;
++  {
++    std::unique_lock lock(m_sideDataSection);
++    data = m_videoSideData;
++  }
++  std::string json;
++  const auto add = [&json](const char* key, const std::vector<uint8_t>& bytes)
++  {
++    if (bytes.empty())
++      return;
++    json += json.empty() ? "{" : ",";
++    json += StringUtils::Format("\"{}\":\"{}\"", key,
++                                Base64::Encode(reinterpret_cast<const char*>(bytes.data()),
++                                               bytes.size()));
++  };
++  add("dovi.config", data.doviConfig);
++  add("dovi.rpu", data.doviRpu);
++  add("mdcv", data.mdcv);
++  add("cll", data.cll);
++  return json.empty() ? json : json + "}";
++}
++
+ void CDataCacheCore::Reset()
+ {
+   {
++    std::unique_lock lock(m_sideDataSection);
++    m_videoSideData = {};
++  }
++  {
+     std::unique_lock lock(m_stateSection);
+     m_stateInfo = {};
+     m_playerStateChanged = false;
+--- a/xbmc/guilib/guiinfo/GUIInfoLabels.h
++++ b/xbmc/guilib/guiinfo/GUIInfoLabels.h
+@@ -819,6 +819,7 @@
+ constexpr uint32_t PLAYER_PROCESS_AUDIO_QUEUE_DATA_LEVEL = PLAYER_PROCESS_START + 17;
+ constexpr uint32_t PLAYER_PROCESS_VIDEO_QUEUE_LEVEL  = PLAYER_PROCESS_START + 18;
+ constexpr uint32_t PLAYER_PROCESS_VIDEO_QUEUE_DATA_LEVEL = PLAYER_PROCESS_START + 19;
++constexpr uint32_t PLAYER_PROCESS_VIDEO_SIDEDATA     = PLAYER_PROCESS_START + 20;
+ 
+ constexpr uint32_t ADDON_INFOS_START                 = 1600;
+ constexpr uint32_t ADDON_SETTING_STRING              = ADDON_INFOS_START;
+--- a/xbmc/GUIInfoManager.cpp
++++ b/xbmc/GUIInfoManager.cpp
+@@ -1233,7 +1233,7 @@
+ ///
+ /// -----------------------------------------------------------------------------
+ // clang-format off
+-constexpr std::array<InfoMap, 20> player_process = {{
++constexpr std::array<InfoMap, 21> player_process = {{
+     {"videodecoder",        PLAYER_PROCESS_VIDEODECODER},
+     {"deintmethod",         PLAYER_PROCESS_DEINTMETHOD},
+     {"pixformat",           PLAYER_PROCESS_PIXELFORMAT},
+@@ -1254,6 +1254,7 @@
+     {"videoqueuedatalevel", PLAYER_PROCESS_VIDEO_QUEUE_DATA_LEVEL},
+     {"videoscantype",       PLAYER_PROCESS_VIDEOSCANTYPE},
+     {"subtitledecoder",     PLAYER_PROCESS_SUBTITLEDECODER},
++    {"video.sidedata",      PLAYER_PROCESS_VIDEO_SIDEDATA},
+ }};
+ // clang-format on
+ 
+--- a/xbmc/guilib/guiinfo/PlayerGUIInfo.cpp
++++ b/xbmc/guilib/guiinfo/PlayerGUIInfo.cpp
+@@ -363,6 +363,9 @@
+     case PLAYER_PROCESS_SUBTITLEDECODER:
+       value = CServiceBroker::GetDataCacheCore().GetSubtitleDecoderName();
+       return true;
++    case PLAYER_PROCESS_VIDEO_SIDEDATA:
++      value = CServiceBroker::GetDataCacheCore().GetVideoSideDataJson();
++      return true;
+     case PLAYER_PROCESS_AUDIO_LIVE_BITRATE:
+       value = StringUtils::FormatNumber(CServiceBroker::GetDataCacheCore().GetAudioLiveBitRate() /
+                                         1024);
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
+@@ -35,6 +35,11 @@
+ #include "settings/SettingUtils.h"
+ #include "settings/lib/SettingDefinitions.h"
+ #endif
++extern "C"
++{
++#include <libavutil/mastering_display_metadata.h>
++}
++
+ #include <algorithm>
+ #include <array>
+ #include <chrono>
+@@ -777,12 +782,87 @@
+   dataCache.SetVideoPlayerInfo(std::move(info));
+ }
+ 
++void CRendererDRMPRIME::PublishSideData(CVideoBufferDRMPRIME* buffer)
++{
++  const auto* decoded = dynamic_cast<CVideoBufferDRMPRIMEFFmpeg*>(buffer);
++  const AVFrame* frame = decoded ? decoded->GetFrame() : nullptr;
++  if (!frame)
++    return;
++
++  CDataCacheCore::VideoSideData data;
++  const VideoPicture& picture = buffer->GetPicture();
++  if (picture.doviProfile)
++  {
++    // ISO/IEC 14496-15 dvcC/dvvC: version 1.0, profile (7 bits), level (6), rpu, el, bl present,
++    // the base layer's compatibility id (4), the rest reserved
++    const unsigned int profile = static_cast<unsigned int>(picture.doviProfile) & 0x7f;
++    const unsigned int level = static_cast<unsigned int>(picture.doviLevel) & 0x3f;
++    const unsigned int el = picture.doviProfile == 7 ? 1 : 0;
++    const unsigned int flags = (profile << 9) | (level << 3) | (1u << 2) | (el << 1) | 1u;
++    data.doviConfig.assign(24, 0);
++    data.doviConfig[0] = 1;
++    data.doviConfig[1] = 0;
++    data.doviConfig[2] = static_cast<uint8_t>(flags >> 8);
++    data.doviConfig[3] = static_cast<uint8_t>(flags);
++    data.doviConfig[4] = static_cast<uint8_t>((picture.doviCompatibility & 0xf) << 4);
++  }
++  const AVFrameSideData* rpu = av_frame_get_side_data(frame, AV_FRAME_DATA_DOVI_RPU_BUFFER);
++  if (!rpu && decoded->GetEnhancementLayer())
++    rpu = av_frame_get_side_data(decoded->GetEnhancementLayer(), AV_FRAME_DATA_DOVI_RPU_BUFFER);
++  if (rpu && rpu->size)
++  {
++    // FFmpeg keeps the NAL's payload, emulation prevention intact: with its header (type 62)
++    data.doviRpu.reserve(rpu->size + 2);
++    data.doviRpu.push_back(0x7c);
++    data.doviRpu.push_back(0x01);
++    data.doviRpu.insert(data.doviRpu.end(), rpu->data, rpu->data + rpu->size);
++  }
++  if (const AVFrameSideData* sd = av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA))
++  {
++    const auto* md = reinterpret_cast<const AVMasteringDisplayMetadata*>(sd->data);
++    if (md->has_primaries && md->has_luminance)
++    {
++      // the SEI's order: green, blue, red, white point, in 0.00002; luminance in 0.0001 cd/m2
++      const auto put16 = [&data](unsigned int v)
++      {
++        data.mdcv.push_back(static_cast<uint8_t>(v >> 8));
++        data.mdcv.push_back(static_cast<uint8_t>(v));
++      };
++      const auto put32 = [&data](unsigned int v)
++      {
++        for (int shift = 24; shift >= 0; shift -= 8)
++          data.mdcv.push_back(static_cast<uint8_t>(v >> shift));
++      };
++      const auto chroma = [](AVRational r) { return static_cast<unsigned int>(av_q2d(r) * 50000 + 0.5); };
++      for (const int c : {1, 2, 0})
++      {
++        put16(chroma(md->display_primaries[c][0]));
++        put16(chroma(md->display_primaries[c][1]));
++      }
++      put16(chroma(md->white_point[0]));
++      put16(chroma(md->white_point[1]));
++      put32(static_cast<unsigned int>(av_q2d(md->max_luminance) * 10000 + 0.5));
++      put32(static_cast<unsigned int>(av_q2d(md->min_luminance) * 10000 + 0.5));
++    }
++  }
++  if (const AVFrameSideData* sd = av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL))
++  {
++    const auto* light = reinterpret_cast<const AVContentLightMetadata*>(sd->data);
++    data.cll = {static_cast<uint8_t>(light->MaxCLL >> 8), static_cast<uint8_t>(light->MaxCLL),
++                static_cast<uint8_t>(light->MaxFALL >> 8), static_cast<uint8_t>(light->MaxFALL)};
++  }
++  CServiceBroker::GetDataCacheCore().SetVideoSideData(std::move(data));
++}
++
+ void CRendererDRMPRIME::RenderUpdate(
+     int index, int index2, bool clear, unsigned int flags, unsigned int alpha)
+ {
+   if (auto* shown = dynamic_cast<CVideoBufferDRMPRIME*>(m_buffers[index].videoBuffer);
+       shown && shown->IsValid())
++  {
+     UpdatePlayerInfo(shown);
++    PublishSideData(shown);
++  }
+ 
+   if (m_iLastRenderBuffer == index && m_videoLayerBridge)
+   {
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.h
+@@ -76,6 +76,8 @@
+   //! \brief Describes the picture shown, its rendering and the output, while Player
+   //!        information is shown
+   void UpdatePlayerInfo(CVideoBufferDRMPRIME* buffer);
++  //! the shown picture's source metadata for Player.Process(video.sidedata)
++  void PublishSideData(CVideoBufferDRMPRIME* buffer);
+ 
+   bool m_bConfigured = false;
+   int m_iLastRenderBuffer = -1;
