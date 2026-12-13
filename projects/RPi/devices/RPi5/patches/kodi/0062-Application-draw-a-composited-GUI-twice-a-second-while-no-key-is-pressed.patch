@@ -1,0 +1,39 @@
+From: MegaNexus fix
+Subject: [PATCH] Application: draw a composited GUI twice a second while no key is pressed
+
+While the Dolby Vision tunnel composites the GUI, every drawing of it is
+GUI + engine work in front of that picture's commit, and on a Pi 5 a
+picture with an OSD drawing misses its vblank (24p, an OSD of 17 % of
+the screen: ~27 ms engine + the GUI's own GL work + CPU). The GUI is
+drawn at most 12 times a second; an OSD left open still changes ~5
+times a second (its time, bar, labels), each a dropped picture. Once no
+key was pressed for a second it is drawn at most twice a second - a
+clock, a time and a bar need no more - and a key brings the full rate
+back at once, so the OSD's animations and moves stay smooth.
+---
+--- a/xbmc/application/Application.cpp
++++ b/xbmc/application/Application.cpp
+@@ -1642,12 +1642,19 @@
+       m_skipGuiRender = true;
+ 
+     // A GUI composited into each picture by the video's renderer is drawn on the GPU the video
+-    // needs: during playback, draw it at most 12 times a second
++    // needs: during playback, draw it at most 12 times a second - and twice a second once no key
++    // was pressed for a second: what then changes is a clock, a time, a bar (each drawing of an
++    // OSD costs a 24p picture its vblank on a Pi 5; a key brings the full rate back at once, so
++    // what moves with the remote stays smooth)
+     using namespace std::chrono_literals;
+     if (!m_skipGuiRender && CServiceBroker::GetWinSystem()->IsGuiCaptured() &&
+-        !appPlayer->IsPausedPlayback() &&
+-        std::chrono::steady_clock::now() - m_lastRenderTime < 1000ms / 12)
+-      m_skipGuiRender = true;
++        !appPlayer->IsPausedPlayback())
++    {
++      const auto idle =
++          GetComponent<CApplicationPowerHandling>()->GlobalIdleTime() >= 1 ? 500ms : 1000ms / 12;
++      if (std::chrono::steady_clock::now() - m_lastRenderTime < idle)
++        m_skipGuiRender = true;
++    }
+     CServiceBroker::GetGUI()->GetWindowManager().FrameMove();
+   }
+ 

@@ -1,0 +1,28 @@
+{
+  "PiDV-FEL-13.0": {
+    "prettyname_regex": "-pidv-fel-([0-9]+\\.[0-9]+\\.[0-9]+)",
+    "project": {
+      "RPi5.aarch64": {
+        "releases": {
+          "0": {
+            "file": {
+              "name": "LibreELEC-RPi5.aarch64-13.0-pidv-fel-1.0.0.tar",
+              "sha256": "eb7e1eae81d9f1687f3d0d3a84e4a040eb6010611f04e7d9c9150a2b97fa3409",
+              "size": "191754240",
+              "subpath": "v1.0.0",
+              "timestamp": "2026-12-13 11:58:17"
+            },
+            "image": {
+              "name": "LibreELEC-RPi5.aarch64-13.0-pidv-fel-1.0.0.img.gz",
+              "sha256": "00029e30596b7cab0d201a39fc5263d685513dad8193fd4140ce6f6b33348dce",
+              "size": "188967130",
+              "subpath": "v1.0.0",
+              "timestamp": "2026-12-13 11:58:17"
+            }
+          }
+        }
+      }
+    },
+    "url": "https://github.com/MegaNexusMediaPlayer/PiDV-FEL/releases/download/"
+  }
+}

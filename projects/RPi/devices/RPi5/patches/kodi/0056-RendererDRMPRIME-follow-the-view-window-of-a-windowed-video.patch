@@ -1,0 +1,27 @@
+From: MegaNexus fix
+Subject: [PATCH] RendererDRMPRIME: follow the view window of a windowed video
+
+The first video played in a GUI window (videowindow control) after Kodi
+starts is black on the Raspberry Pi 5: its plane is configured before
+any video control has set the view window, so its CRTC rect is 0x0, and
+with the video on its own layer nothing calls Update() again until the
+full screen window is shown. Recompute the plane area whenever the view
+window differs from the one it was computed for.
+---
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererDRMPRIME.cpp
+@@ -823,6 +823,14 @@
+   UpdateGuiOverlay();
+   m_pictureTime = std::chrono::steady_clock::now();
+ #endif
++  // A video in a window of the GUI (a videowindow control) sets the view window as it renders,
++  // but nothing then calls Update(): only the full screen window renders the GUI through the
++  // render manager, so the plane kept the area of the moment it was configured - 0x0 for the
++  // first video after Kodi started (black until full screen), the last video's area after.
++  // Follow the view window here, where every new picture is put on the plane.
++  if (CServiceBroker::GetWinSystem()->GetGfxContext().GetViewWindow() != m_viewRect)
++    ManageRenderArea();
++
+   if (!RenderDolbyVision(buffer))
+   {
+     if (m_iLastRenderBuffer == -1)

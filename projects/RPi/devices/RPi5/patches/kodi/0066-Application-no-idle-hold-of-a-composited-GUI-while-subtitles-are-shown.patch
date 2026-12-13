@@ -1,0 +1,85 @@
+From: MegaNexus fix
+Subject: [PATCH] Application: a subtitle's change is never held back in a composited GUI
+
+While the Dolby Vision tunnel composites the GUI, subtitles are drawn
+into that GUI, and a subtitle's change dirties it only for the frame it
+changes in (OVERLAY::MarkDirty). Held to two drawings a second once no
+key was pressed (0062), subtitle lines came up to half a second late or
+were not shown at all (seen on a Pi 5: in sync, but many lines
+missing). The frame an overlay changed in is now always drawn; an idle
+OSD's clock and bar still go twice a second (with every drawing let
+through while subtitles were on, an idle OSD over a heavier 4K DV film
+cost 1-6 of 48 pictures).
+---
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/OverlayRenderer.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/OverlayRenderer.h
+@@ -50,6 +50,12 @@
+    */
+   void MarkDirty();
+ 
++  /*!
++   * \brief True once after an overlay (a subtitle) changed and marked the GUI dirty: a GUI held
++   *  back to save drawings (a composited GUI, Application::Render) still draws that frame.
++   */
++  bool TakeChanged();
++
+   class COverlay
+   {
+   public:
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/OverlayRenderer.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/OverlayRenderer.cpp
+@@ -9,6 +9,8 @@
+ 
+ #include "OverlayRenderer.h"
+ 
++#include <atomic>
++
+ #include "OverlayRendererUtil.h"
+ #include "ServiceBroker.h"
+ #include "application/ApplicationComponents.h"
+@@ -52,11 +54,22 @@
+   return CRect(0, 0, static_cast<float>(gfx.GetWidth()), static_cast<float>(gfx.GetHeight()));
+ }
+ 
++namespace
++{
++std::atomic<bool> s_overlayChanged{false};
++} // namespace
++
+ void OVERLAY::MarkDirty()
+ {
++  s_overlayChanged = true;
+   CServiceBroker::GetGUI()->GetWindowManager().MarkDirty();
+ }
+ 
++bool OVERLAY::TakeChanged()
++{
++  return s_overlayChanged.exchange(false);
++}
++
+ unsigned int CRenderer::m_textureid = 1;
+ 
+ CRenderer::CRenderer()
+--- a/xbmc/application/Application.cpp
++++ b/xbmc/application/Application.cpp
+@@ -49,6 +49,7 @@
+ #include "application/ApplicationVolumeHandling.h"
+ #include "cores/AudioEngine/Engines/ActiveAE/ActiveAE.h"
+ #include "cores/FFmpeg.h"
++#include "cores/VideoPlayer/VideoRenderers/OverlayRenderer.h"
+ #include "cores/playercorefactory/PlayerCoreFactory.h"
+ #include "dialogs/GUIDialogBusy.h"
+ #include "dialogs/GUIDialogCache.h"
+@@ -1653,7 +1654,11 @@
+       // while the remote is used the GUI goes with every picture (an OSD sliding in, a moving
+       // focus at the film's rate, not 12 a second): measured on a Pi 5, 4K 24p DV with the OSD
+       // walked, 47-48 of 48 pictures shown
+-      if (GetComponent<CApplicationPowerHandling>()->GlobalIdleTime() >= 1 &&
++      // subtitles are drawn into that GUI as well, and a subtitle's change dirties it for the one
++      // frame it changes in: that frame is never held back - held, lines came late or were not
++      // shown at all; an idle OSD's clock and bar still go twice a second
++      const bool subtitleChanged = OVERLAY::TakeChanged();
++      if (!subtitleChanged && GetComponent<CApplicationPowerHandling>()->GlobalIdleTime() >= 1 &&
+           std::chrono::steady_clock::now() - m_lastRenderTime < 500ms)
+         m_skipGuiRender = true;
+     }

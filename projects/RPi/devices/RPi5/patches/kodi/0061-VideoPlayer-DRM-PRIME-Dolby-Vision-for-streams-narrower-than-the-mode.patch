@@ -1,0 +1,27 @@
+From: MegaNexus fix
+Subject: [PATCH] [VideoPlayer] DRM PRIME: Dolby Vision for streams a little narrower than the mode
+
+A stream cropped at the sides as well, such as 3832x1632, played in
+HDR10: the tunnel frame was the stream's width, and no mode is that
+wide ("no Dolby Vision in a 3840x2160 mode for a 3832x2156 tunnel
+frame"). A stream up to 1/32 narrower than 3840 or 1920 now goes out in
+a frame of that width, the picture in its middle - libpi_engine places
+it horizontally as it already does vertically, the side bars black.
+---
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/DVTunnelDRMPRIME.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/DVTunnelDRMPRIME.cpp
+@@ -299,7 +299,13 @@
+ 
+   // a stream cropped to the picture (3840x2076, say) goes out in a 16:9 frame: the tunnel
+   // frame is never scaled, and the TV needs the mode's size
+-  const unsigned int width = picture.iWidth;
++  // and a stream a little narrower than the mode (3832x1632, say, cropped at the sides too)
++  // in a frame of the mode's width, the picture in its middle (libpi_engine with the
++  // horizontal placement): otherwise no mode is its size and it played in HDR10
++  unsigned int width = picture.iWidth;
++  for (const unsigned int modeWidth : {3840u, 1920u})
++    if (width < modeWidth && width >= modeWidth - modeWidth / 32)
++      width = modeWidth;
+   const unsigned int height = std::max<unsigned int>(picture.iHeight, (width * 9 / 16) & ~1u);
+   tunnel->m_outputWidth = width;
+   tunnel->m_outputHeight = height;

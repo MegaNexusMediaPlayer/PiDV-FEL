@@ -1,0 +1,70 @@
+From: MegaNexus fix
+Subject: [PATCH] GBM: leave the GUI plane alone while the GUI is captured
+
+While the Dolby Vision tunnel captures the GUI into a texture, every
+frame with a GUI drawing still cleared the GUI plane's full-screen back
+buffer, swapped it and flipped the plane, though under capture that
+plane only ever shows a transparent buffer. Once each buffer of its
+swap chain has been cleared, the clear, the swap and the plane flip are
+left out: the GUI reaches the screen through the video plane's frame.
+---
+--- a/xbmc/windowing/gbm/WinSystemGbmGLESContext.h
++++ b/xbmc/windowing/gbm/WinSystemGbmGLESContext.h
+@@ -62,6 +62,8 @@
+   bool m_guiCompositing{false};
+   // the GUI is rendered into m_guiFbo for a renderer, and not composited
+   bool m_guiCapture{false};
++  //! the GUI plane's buffers cleared since capture began: transparent for good after a few
++  int m_guiPlaneClears{0};
+   CFrameBufferObject m_guiFbo;
+   int m_guiFboWidth{0};
+   int m_guiFboHeight{0};
+--- a/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
++++ b/xbmc/windowing/gbm/WinSystemGbmGLESContext.cpp
+@@ -134,11 +134,24 @@
+   return true;
+ }
+ 
++namespace
++{
++// buffers a GBM surface swaps between (double or triple buffered)
++constexpr int GUI_PLANE_BUFFERS = 3;
++} // namespace
++
+ void CWinSystemGbmGLESContext::PresentRender(bool rendered, bool videoLayer)
+ {
+   if (!m_bRenderCreated)
+     return;
+ 
++  // Captured into the Dolby Vision tunnel's frame, the GUI's drawing reaches the screen through
++  // the video plane; the GUI plane, transparent once its buffers were cleared, needs no swap and
++  // no flip of its own (a full-screen clear and a plane update less for every picture with a GUI
++  // drawing)
++  if (rendered && m_guiCapture && m_guiPlaneClears >= GUI_PLANE_BUFFERS)
++    rendered = false;
++
+   if (rendered || videoLayer)
+   {
+     bool async = !videoLayer && m_eglFence;
+@@ -240,6 +253,7 @@
+   if (capture)
+     SetGuiCompositing(0);
+   m_guiCapture = capture;
++  m_guiPlaneClears = 0;
+   // the FBO's content is the GUI only from the next frame drawn into it
+   m_guiFbo.Cleanup();
+   m_guiFboWidth = 0;
+@@ -336,6 +350,13 @@
+   if (isD2P && !m_guiWillRender)
+     return;
+ 
++  // Captured, the GUI plane only ever shows a transparent buffer: once each buffer of its swap
++  // chain has been cleared, nothing more is drawn there (see PresentRender)
++  if (m_guiCapture && m_guiPlaneClears >= GUI_PLANE_BUFFERS)
++    return;
++  if (m_guiCapture)
++    m_guiPlaneClears++;
++
+   // Clear the backbuffer before video renders. In the FBO compositing path,
+   // video renders in the RenderEx pass with clear=false, so DrawBlackBars is
+   // never called. Without this clear, letterbox areas retain stale content

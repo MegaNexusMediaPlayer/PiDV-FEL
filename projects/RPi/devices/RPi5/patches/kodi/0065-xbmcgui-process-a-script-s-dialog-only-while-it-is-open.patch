@@ -1,0 +1,56 @@
+From: MegaNexus fix
+Subject: [PATCH] xbmcgui: process a script's dialog only while it is open
+
+CGUIWindowManager::Process processes every registered dialog with each
+frame and leaves it to CGUIDialog::DoProcess to skip a closed one. A
+script's dialog (xbmcgui.WindowXMLDialog / WindowDialog) is no
+CGUIDialog: its interceptor derives from CGUIMediaWindow/CGUIWindow,
+whose DoProcess has no such check. A closed script dialog stays
+registered for as long as the script keeps the Python object, so its
+whole control tree - lists and their items, visibility conditions,
+colours, window properties - was evaluated with every frame while
+nothing of it was shown.
+
+Measured on a Raspberry Pi 5 playing a 4K Dolby Vision episode started
+from an add-on that keeps three closed dialogs for its return: ~19 % of
+the main thread went to processing them (0 % for the same episode
+started without the add-on's windows), and with the OSD in use every
+other picture missed its vblank (24-33 of 48 kept per 2 s, 47-49 for the
+same episode without them).
+
+Like a CGUIDialog, a script's dialog is now processed only while it is
+open, and once more as it closes so its region is redrawn.
+---
+--- a/xbmc/interfaces/legacy/WindowInterceptor.h
++++ b/xbmc/interfaces/legacy/WindowInterceptor.h
+@@ -104,6 +104,7 @@
+       public P, public InterceptorBase
+     {
+       std::string classname;
++      bool m_wasRunning = false;
+     protected:
+       CGUIWindow* get() override { return this; }
+ 
+@@ -180,6 +181,22 @@
+         return checkedb(IsMediaWindow());
+       }
+ 
++      // A script's dialog is no CGUIDialog, so CGUIDialog::DoProcess's check is missing here: the
++      // window manager processes every dialog with each frame, and a closed script dialog stays
++      // registered for as long as its script keeps the object - its whole control tree (lists,
++      // visibility conditions, colours, window properties) was evaluated with every frame while
++      // nothing of it was shown. Like a CGUIDialog it is only processed while it is open, and once
++      // more as it closes so its region is redrawn.
++      void DoProcess(unsigned int currentTime, CDirtyRegionList& dirtyregions) override
++      {
++        if (!P::m_active && !m_wasRunning && checkedb(IsDialog()))
++          return;
++        if (!P::m_active)
++          dirtyregions.emplace_back(P::m_renderRegion);
++        m_wasRunning = P::m_active;
++        P::DoProcess(currentTime, dirtyregions);
++      }
++
+       void SetRenderOrder(int renderOrder) override { XBMC_TRACE; P::m_renderOrder = renderOrder; }
+ 
+       void setActive(bool active) override { XBMC_TRACE; P::m_active = active; }
